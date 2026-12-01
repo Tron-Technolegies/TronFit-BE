@@ -2,6 +2,7 @@ from django.urls import path
 from django.conf.urls.static import static
 from alreem import settings
 from . import views
+from . import superadmin_views
 
 urlpatterns = [
 
@@ -68,7 +69,7 @@ urlpatterns = [
     path("add_expense/",views.add_expense ,name="add_expense"),
     path("add_income/",views.add_income, name="add_income"),
     path("all_incomes/",views.incomes, name="all_incomes"),
-    path("income_by_members/",views.income_by_members, name="income_by_members"),
+    path("income_by_category/",views.income_by_category, name="income_by_members"),
 
     path("expense_by_category/",views.expense_by_category,name="expense_by_category"),
     path("profit_loss_report/",views.profit_loss_report,name="profit_loss_report"),
@@ -84,14 +85,82 @@ urlpatterns = [
     path("workout/<str:member_id>/complete/",views.complete_workout_day,name="complete_workout_day"),
 
 
-    # path("import-csv/",views.import_csv, name="import_csv"),
-    path("essl/sync-employees/",views.essl_sync_employees,name="essl_sync_employees"),
-    path("essl/test-employees/",views.essl_test_employees,name="essl_test_employees",),
-    path("list_biometric_mappings/",views.list_biometric_mappings,name="list_biometric_mappings"),
-    path("essl/mappings/<int:mapping_id>/link/",views.link_biometric_employee,name="link_biometric_employee"),
-    path("essl/mappings/<int:mapping_id>/unlink/",views.unlink_biometric_employee,name="unlink_biometric_employee",),
+    # =================================================
+    # SUPER ADMIN DASHBOARD
+    # =================================================
 
-    path("attendance/sync/",views.sync_essl_attendance,name="sync-essl-attendance",),
-    path("attendance/",views.list_attendance,name="list-attendance",),
+    path(
+        "superadmin/dashboard/",superadmin_views.superadmin_dashboard,name="superadmin_dashboard"
+    ),
+
+    # =================================================
+    # COMPANY MANAGEMENT
+    # =================================================
+
+    path(
+        "superadmin/companies/",
+        superadmin_views.superadmin_companies,
+        name="superadmin_companies"
+    ),
+
+    path(
+        "superadmin/companies/<int:tenant_id>/",
+        superadmin_views.superadmin_company_details,
+        name="superadmin_company_details"
+    ),
+
+    # =================================================
+    # TRIAL MANAGEMENT
+    # =================================================
+
+    path(
+        "superadmin/companies/<int:tenant_id>/extend/",
+        superadmin_views.superadmin_extend_trial,
+        name="superadmin_extend_trial"
+    ),
+
+    path(
+        "superadmin/companies/<int:tenant_id>/cancel/",
+        superadmin_views.superadmin_cancel_trial,
+        name="superadmin_cancel_trial"
+    ),
+
+    path(
+        "superadmin/companies/<int:tenant_id>/reactivate/",
+        superadmin_views.superadmin_reactivate_trial,
+        name="superadmin_reactivate_trial"
+    ),
+
+    # =================================================
+    # COMPANY ACCESS MANAGEMENT
+    # =================================================
+
+    path(
+        "superadmin/companies/<int:tenant_id>/deactivate/",
+        superadmin_views.superadmin_deactivate_company,
+        name="superadmin_deactivate_company"
+    ),
+
+    path(
+        "superadmin/companies/<int:tenant_id>/activate/",
+        superadmin_views.superadmin_activate_company,
+        name="superadmin_activate_company"
+    ),
+
+    path(
+        "superadmin/companies/<int:tenant_id>/delete/",
+        superadmin_views.superadmin_delete_company,
+        name="superadmin_delete_company"
+    ),
+
+    # =================================================
+    # TENANT USER LOGIN DETAILS
+    # =================================================
+
+    path(
+        "superadmin/users/",
+        superadmin_views.superadmin_users,
+        name="superadmin_users"
+    ),
     
 ]

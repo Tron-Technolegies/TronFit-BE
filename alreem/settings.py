@@ -25,7 +25,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-5nvvk#cf&l(2f)v583u6vl&a5)6$#q81n#(f*r#%e#64@!luo#'
+# SECRET_KEY = 'django-insecure-5nvvk#cf&l(2f)v583u6vl&a5)6$#q81n#(f*r#%e#64@!luo#'
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 
 # SECURITY WARNING: don't run with debug turned on in production!
 # DEBUG = True
@@ -34,7 +35,7 @@ DEBUG = False
 
 ALLOWED_HOSTS = [
     # "alreemcentralised-backend.onrender.com",
-    "api.mrfitnesscentre.com",
+    # "api.mrfitnesscentre.com",
     "43.204.238.244",
     "localhost",
     "127.0.0.1",
@@ -53,25 +54,75 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'adminapp',
+    "devices",
+    "subscriptions",
+    "accounts",
     "cloudinary",
     "cloudinary_storage",
 ]
 
 REST_FRAMEWORK = {
+
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "subscriptions.authentication.SubscriptionJWTAuthentication",
     ),
+
+    "DEFAULT_THROTTLE_RATES": {
+        "public_signup": "5/hour",
+        "public_verification": "20/hour",
+    },
 }
+
+BIOMETRIC_ENCRYPTION_KEY = os.getenv("BIOMETRIC_ENCRYPTION_KEY", "")
+
+BIOMETRIC_LOCAL_TESTING = (
+    os.getenv(
+        "BIOMETRIC_LOCAL_TESTING",
+        "false"
+    ).lower() == "true"
+)
 
 from datetime import timedelta
 
+
+import os
+
+
+PUBLIC_TRIAL_ENABLED = (
+    os.getenv(
+        "PUBLIC_TRIAL_ENABLED",
+        "false"
+    ).lower() == "true"
+)
+
+
+TRIAL_FRONTEND_URL = os.getenv(
+    "TRIAL_FRONTEND_URL",
+    "http://localhost:5173"
+)
+
+
+EMAIL_BACKEND = os.getenv(
+    "EMAIL_BACKEND",
+    "django.core.mail.backends.console.EmailBackend"
+)
+
+
+DEFAULT_FROM_EMAIL = os.getenv(
+    "DEFAULT_FROM_EMAIL",
+    "no-reply@example.com"
+)
 # eSSL SOAP configuration
 
-ESSL_SOAP_URL = os.getenv("ESSL_SOAP_URL")
-ESSL_USERNAME = os.getenv("ESSL_USERNAME")
-ESSL_PASSWORD = os.getenv("ESSL_PASSWORD")
-ESSL_EMPLOYEE_LOCATION = os.getenv("ESSL_EMPLOYEE_LOCATION", "TCR")
+# ESSL_SOAP_URL = os.getenv("ESSL_SOAP_URL")
+# ESSL_USERNAME = os.getenv("ESSL_USERNAME")
+# ESSL_PASSWORD = os.getenv("ESSL_PASSWORD")
+# ESSL_EMPLOYEE_LOCATION = os.getenv("ESSL_EMPLOYEE_LOCATION", "TCR")
 
+TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
+TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
+TWILIO_WHATSAPP_FROM = os.getenv("TWILIO_WHATSAPP_FROM")
+TWILIO_CONTENT_SID = os.getenv("TWILIO_CONTENT_SID")
 
 # settings.py
 
@@ -105,7 +156,16 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOW_ALL_ORIGINS = False
+
+CORS_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173"
+    ).split(",")
+    if origin.strip()
+]
 
 ROOT_URLCONF = 'alreem.urls'
 
@@ -149,9 +209,7 @@ DATABASES = {
 #     }
 # }
 
-EXERCISE_API_KEY = os.getenv(
-    "EXERCISE_API_KEY"
-)
+EXERCISE_API_KEY = os.getenv("EXERCISE_API_KEY")
 
 # Database Configuration
 
