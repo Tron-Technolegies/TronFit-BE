@@ -111,6 +111,7 @@ def device_attendance(request, device_id):
                 ),
             }
             for record in result["records"]
+            if not device.configuration_started_at or record["punch_time"] >= device.configuration_started_at
         ]
 
         # Branch admins can only preview employees
@@ -156,6 +157,7 @@ def device_attendance(request, device_id):
 
         return Response({
             **result,
+            "count": len(records),
             "date": log_date.isoformat(),
             "records": records,
         })
@@ -184,6 +186,9 @@ def device_attendance(request, device_id):
 def sync_attendance(request):
 
     user = request.user
+    authorize_history = request.data.get("authorize_history", False)
+    if not isinstance(authorize_history, bool):
+        return Response({"error": "authorize_history must be a boolean."}, status=400)
 
     try:
 
@@ -198,6 +203,10 @@ def sync_attendance(request):
             "error": "Invalid date. Use YYYY-MM-DD."
         }, status=400)
 
+    # =============================================
+    # CHECK LEGACY EMPLOYEE MAPPINGS
+    # =============================================
+
     pending = BiometricEmployeeMapping.objects.filter(
         tenant_id=user.tenant_id,
         connection__isnull=True,
@@ -210,9 +219,14 @@ def sync_attendance(request):
             "pending_mappings": pending,
         }, status=409)
 
+    # =============================================
+    # GET ELIGIBLE DEVICES
+    # =============================================
+
     devices = get_device_queryset(user).filter(
         is_active=True,
         is_verified=True,
+        is_deleted=False,
         is_attendance_device=True,
         connection__isnull=False,
         connection__is_active=True,
@@ -221,9 +235,9 @@ def sync_attendance(request):
         branch__tenant_id=user.tenant_id,
     )
 
-    # ---------------------------------------------
-    # Device filter
-    # ---------------------------------------------
+    # =============================================
+    # DEVICE FILTER
+    # =============================================
 
     device_id = request.data.get("device_id")
 
@@ -243,9 +257,9 @@ def sync_attendance(request):
             pk=device_id
         )
 
-    # ---------------------------------------------
-    # Branch filter
-    # ---------------------------------------------
+    # =============================================
+    # BRANCH FILTER
+    # =============================================
 
     branch_id = request.data.get("branch_id")
 
@@ -275,6 +289,10 @@ def sync_attendance(request):
             "error": "No configured attendance devices found."
         }, status=404)
 
+    # =============================================
+    # INITIALIZE COUNTERS
+    # =============================================
+
     results = []
     failed_devices = []
 
@@ -284,12 +302,14 @@ def sync_attendance(request):
     total_linked = 0
     total_unlinked = 0
     total_failed = 0
+    total_skipped = 0
+    total_history_skipped = 0
 
     soap_cache = {}
 
-    # ---------------------------------------------
-    # Synchronize each device
-    # ---------------------------------------------
+    # =============================================
+    # SYNCHRONIZE DEVICES ONE BY ONE
+    # =============================================
 
     for device in devices:
 
@@ -299,10 +319,20 @@ def sync_attendance(request):
                 device
             )
 
-            if user.role == "BRANCH_ADMIN" and connection.connection_type == "SOAP" and not connection_in_branch(connection, user):
-                raise RuntimeError("Shared SOAP directory requires tenant administrator synchronization.")
+            if (
+                user.role == "BRANCH_ADMIN"
+                and connection.connection_type == "SOAP"
+                and not connection_in_branch(connection, user)
+            ):
+
+                raise RuntimeError(
+                    "Shared SOAP directory requires "
+                    "tenant administrator synchronization."
+                )
 
             soap_raw_logs = None
+
+            # SOAP cache
 
             if connection.connection_type == "SOAP":
 
@@ -323,11 +353,17 @@ def sync_attendance(request):
 
                 soap_raw_logs = soap_cache[cache_key]
 
+            # Synchronize selected device
+
             result = sync_device_attendance(
                 device,
                 log_date,
                 soap_raw_logs=soap_raw_logs,
+                authorize_history=authorize_history,
+                user=user,
             )
+
+            # Update counters
 
             total_records += result["total_records"]
             total_created += result["created"]
@@ -335,19 +371,21 @@ def sync_attendance(request):
             total_linked += result["linked"]
             total_unlinked += result["unlinked"]
             total_failed += result["failed_count"]
+            total_skipped += result.get("skipped", 0)
+            total_history_skipped += result.get("history_skipped", 0)
+
+            # Branch admin response
 
             if user.role == "BRANCH_ADMIN":
-
-                # Do not expose employee-level errors
-                # from a shared biometric directory.
 
                 results.append({
                     "device_id": device.pk,
                     "device_name": device.name,
                     "failed_count": result["failed_count"],
+                    "history_restricted": bool(result.get("history_skipped", 0)),
                     "status": (
                         "partial"
-                        if result["failed_count"]
+                        if result["failed_count"] or result.get("history_skipped", 0)
                         else "success"
                     ),
                 })
@@ -369,17 +407,29 @@ def sync_attendance(request):
                 "error": "Attendance synchronization failed.",
             })
 
+    # =============================================
+    # PREPARE FINAL RESPONSE
+    # IMPORTANT: OUTSIDE THE FOR LOOP AND EXCEPT
+    # =============================================
+
     has_errors = bool(
         failed_devices or total_failed
     )
 
+    if has_errors:
+        sync_message = "Attendance synchronization finished with errors."
+    elif total_history_skipped:
+        sync_message = "Some attendance was restricted by the historical import boundary. Authorize the history only if it belongs to this gym and branch."
+    elif total_records == 0:
+        sync_message = "No attendance punches found for the selected date."
+    elif total_created == 0 and total_duplicates > 0:
+        sync_message = "Attendance is already up to date."
+    else:
+        sync_message = "Attendance synchronized successfully."
+
     response_data = {
 
-        "message": (
-            "Attendance synchronization finished with errors."
-            if has_errors
-            else "Attendance synchronized successfully."
-        ),
+        "message": sync_message,
 
         "date": log_date.isoformat(),
 
@@ -395,13 +445,15 @@ def sync_attendance(request):
             total_failed + len(failed_devices)
         ),
 
+        "history_restricted": bool(total_history_skipped),
         "results": results,
 
         "failed_devices": failed_devices,
     }
 
-    # Full synchronization statistics are available
-    # to tenant admins.
+    # =============================================
+    # TENANT ADMIN STATISTICS
+    # =============================================
 
     if user.role == "TENANT_ADMIN":
 
@@ -411,6 +463,8 @@ def sync_attendance(request):
             "duplicates": total_duplicates,
             "linked": total_linked,
             "unlinked": total_unlinked,
+            "skipped": total_skipped,
+            "history_skipped": total_history_skipped,
         })
 
     return Response(
@@ -566,6 +620,30 @@ def list_attendance(request):
         records = records.filter(
             essl_employee_code=employee_code
         )
+
+    if request.query_params.get("legacy_device") == "true":
+        records = records.filter(device__isnull=True)
+    if request.query_params.get("legacy_connection") == "true":
+        records = records.filter(connection__isnull=True)
+
+    member_id = request.query_params.get("member_id")
+    staff_id = request.query_params.get("staff_id")
+    if member_id and staff_id:
+        return Response({"error": "Select either a member or a staff member."}, status=400)
+    try:
+        if member_id:
+            records = records.filter(biometric_mapping__member_id=member_id)
+        if staff_id:
+            records = records.filter(biometric_mapping__staff_id=staff_id)
+    except (ValueError, TypeError, OverflowError):
+        return Response({"error": "Invalid employee ID."}, status=400)
+
+    connection_id = request.query_params.get("connection_id")
+    if connection_id:
+        try:
+            records = records.filter(connection_id=int(connection_id))
+        except (ValueError, TypeError, OverflowError):
+            return Response({"error": "Invalid connection ID."}, status=400)
 
     # ---------------------------------------------
     # Date and month filters
@@ -749,6 +827,8 @@ def list_attendance(request):
             "device_id": (
                 device.pk if device else None
             ),
+
+            "connection_id": attendance.connection_id,
 
             "device_name": (
                 device.name if device else None

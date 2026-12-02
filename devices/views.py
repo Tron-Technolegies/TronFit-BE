@@ -11,13 +11,14 @@ from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from rest_framework import status
 
-from adminapp.models import (Branch,Attendance,BiometricConnection,Tenant,)
+from adminapp.models import (Branch,Attendance,BiometricEmployeeMapping,BiometricConnection,Tenant,)
 from .serializers import (BiometricDeviceSerializer,BiometricConnectionSerializer,)
 from .permissions import (DeviceReadPermission,DeviceManagePermission,get_device_queryset,)
 
 from .services.soap_service import get_employee_codes
 from .services.tcp_service import test_tcp_connection
 from .services.isapi_service import test_isapi_connection
+from .services.connection_cleanup import cleanup_unused_connection
 
 logger = logging.getLogger(__name__)
 
@@ -218,58 +219,60 @@ def update_device(request, device_id):
     )
 
 
-@api_view(["DELETE"])
-@permission_classes([IsAuthenticated,DeviceManagePermission,])
-def delete_device(request, device_id):
 
+@api_view(["DELETE"])
+@permission_classes([IsAuthenticated, DeviceManagePermission])
+def delete_device(request, device_id):
     user = request.user
+    deleted_attendance_count = 0
+    deleted_mapping_count = 0
+    deleted_connections = []
 
     try:
-
         with transaction.atomic():
-
-            Tenant.objects.select_for_update().get(
-                pk=user.tenant_id
-            )
-
-            device = get_device_queryset(
-                user
-            ).select_for_update(
+            Tenant.objects.select_for_update().get(pk=user.tenant_id)
+            device = get_device_queryset(user, include_deleted=True).select_for_update(
                 of=("self",)
-            ).filter(
-                pk=device_id
-            ).first()
-
+            ).filter(pk=device_id).first()
             if device is None:
+                return Response({"error": "Device not found."}, status=404)
 
-                return Response(
-                    {"error": "Device not found."},
-                    status=status.HTTP_404_NOT_FOUND
+            attendance = Attendance.objects.filter(tenant_id=user.tenant_id, device_id=device.pk)
+            # A branch administrator may not destroy records from a previous branch.
+            if user.role == "BRANCH_ADMIN" and attendance.exclude(branch_id=user.branch_id).exists():
+                return Response({"error": "A tenant administrator must delete this device because it has historical records outside your branch."}, status=403)
+
+            current_connection_id = device.connection_id
+            can_cleanup_current = bool(device.connection and connection_in_branch(device.connection, user))
+            connection_ids = set(attendance.exclude(connection_id=None).values_list("connection_id", flat=True))
+            connection_ids.update(attendance.exclude(biometric_mapping__connection_id=None).values_list("biometric_mapping__connection_id", flat=True))
+            if current_connection_id:
+                connection_ids.add(current_connection_id)
+
+            deleted_attendance_count = attendance.count()
+            attendance.delete()
+            device.delete()
+
+            for connection_id in sorted(connection_ids):
+                authorized = user.role == "TENANT_ADMIN" or (
+                    connection_id == current_connection_id and can_cleanup_current
                 )
-
-            device.is_deleted = True
-            device.deleted_at = timezone.now()
-            device.is_active = False
-            device.is_verified = False
-            device.verified_at = None
-            device.save(update_fields=["is_deleted", "deleted_at", "is_active", "is_verified", "verified_at"])
+                count, deleted = cleanup_unused_connection(connection_id, user, authorized=authorized)
+                deleted_mapping_count += count
+                if deleted:
+                    deleted_connections.append(connection_id)
 
     except (ProtectedError, IntegrityError):
+        logger.exception("Unable to permanently delete device %s", device_id)
+        return Response({"error": "Device is linked to protected records and cannot be deleted."}, status=409)
 
-        return Response(
-            {
-                "error": (
-                    "Device is linked to existing records "
-                    "and cannot be deleted."
-                )
-            },
-            status=status.HTTP_409_CONFLICT
-        )
-
-    return Response(
-        {"message": "Device deleted successfully."},
-        status=status.HTTP_200_OK
-    )
+    return Response({
+        "message": "Device deleted successfully.",
+        "deleted_attendance_count": deleted_attendance_count,
+        "deleted_mapping_count": deleted_mapping_count,
+        "connection_deleted": current_connection_id in deleted_connections,
+        "deleted_connection_ids": deleted_connections,
+    }, status=200)
 
 
 

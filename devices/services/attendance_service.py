@@ -2,6 +2,7 @@ import logging
 
 from datetime import (
     datetime,
+    time,
     timedelta,
     timezone as dt_timezone,
 )
@@ -21,6 +22,7 @@ from .device_validation_service import validate_device_configuration, validate_c
 from .soap_service import get_attendance_logs
 from .tcp_service import get_tcp_attendance
 from .isapi_service import get_isapi_attendance
+from ..permissions import connection_in_branch
 
 
 logger = logging.getLogger(__name__)
@@ -349,6 +351,9 @@ def sync_device_attendance(
     device,
     log_date,
     soap_raw_logs=None,
+    *,
+    authorize_history=False,
+    user=None,
 ):
 
     validate_attendance_device(device)
@@ -375,6 +380,7 @@ def sync_device_attendance(
     duplicate_count = 0
     linked_count = 0
     unlinked_count = 0
+    history_skipped = 0
 
     errors = list(result["errors"])
 
@@ -397,15 +403,44 @@ def sync_device_attendance(
             BiometricDevice.objects
             .select_related("connection", "branch")
             .select_for_update(of=("self",))
-            .get(
+            .filter(
                 pk=device.pk,
                 tenant_id=device.tenant_id,
+                is_deleted=False,
             )
+            .first()
         )
+
+        if current_device is None:
+
+            raise RuntimeError(
+                "Device was deleted during synchronization."
+            )
 
         validate_attendance_device(current_device)
 
-        validate_configuration_snapshot(device, current_device)
+        validate_configuration_snapshot(
+            device,
+            current_device
+        )
+
+        # A selected date is the whole local day, not the registration time.
+        # The administrator must attest that the earlier logs belong to this
+        # tenant and branch. Serial/network verification alone cannot prove
+        # ownership of records made before the device was registered.
+        boundary = current_device.configuration_started_at
+        requested_start = datetime.combine(log_date, time.min, tzinfo=get_device_timezone(current_device))
+        history_authorized = False
+        if authorize_history and boundary and requested_start < boundary:
+            if (user is None or user.tenant_id != current_device.tenant_id
+                or user.role not in ("TENANT_ADMIN", "BRANCH_ADMIN")
+                or not connection_in_branch(current_device.connection, user)):
+                raise RuntimeError("Historical attendance authorization denied.")
+            # Never reassign previously stored punches from another branch.
+            if Attendance.objects.filter(tenant_id=current_device.tenant_id, device_id=current_device.pk).exclude(branch_id=current_device.branch_id).exists():
+                raise RuntimeError("Historical attendance crosses a known branch transfer.")
+            boundary = requested_start
+            history_authorized = True
 
         # Fetch mappings once instead of querying
         # the database for every punch.
@@ -431,8 +466,11 @@ def sync_device_attendance(
 
         for record in result["records"]:
 
-            # Never import old buffered punches under a new device identity.
-            if current_device.configuration_started_at and record["punch_time"] < current_device.configuration_started_at:
+            if (
+                boundary and record["punch_time"] < boundary
+            ):
+                result["skipped"] += 1
+                history_skipped += 1
                 continue
 
             employee_code = record["employee_code"]
@@ -514,12 +552,13 @@ def sync_device_attendance(
                 })
 
         if not errors:
-
             current_device.last_synced_at = timezone.now()
-
-            current_device.save(
-                update_fields=["last_synced_at"]
-            )
+            fields = ["last_synced_at"]
+            if history_authorized:
+                current_device.configuration_started_at = boundary
+                fields.append("configuration_started_at")
+                logger.info("Historical attendance authorized: tenant=%s branch=%s device=%s actor=%s from=%s", current_device.tenant_id, current_device.branch_id, current_device.pk, user.pk, boundary.isoformat())
+            current_device.save(update_fields=fields)
 
     return {
         "device_id": device.pk,
@@ -533,6 +572,7 @@ def sync_device_attendance(
         "linked": linked_count,
         "unlinked": unlinked_count,
         "skipped": result["skipped"],
+        "history_skipped": history_skipped,
         "failed_count": len(errors),
         "errors": errors,
     }

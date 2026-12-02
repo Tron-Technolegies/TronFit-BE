@@ -213,14 +213,16 @@ EXERCISE_API_KEY = os.getenv("EXERCISE_API_KEY")
 
 # Database Configuration
 
-# import dj_database_url
+import os
+import dj_database_url
 
-# DATABASES = {
-#     "default": dj_database_url.config(
-#         env="DATABASE_URL",
-#         conn_max_age=600,
-#     )
-# }
+DATABASES = {
+    "default": dj_database_url.config(
+        default=os.environ["DATABASE_URL"],
+        conn_max_age=60,
+        ssl_require=True,
+    )
+}
 
 # GENERATE_EXERCISE_IMAGES = FALse
 HF_TOKEN = os.getenv("HF_TOKEN")

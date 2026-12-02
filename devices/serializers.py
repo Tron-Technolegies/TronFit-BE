@@ -13,6 +13,7 @@ from adminapp.models import (
 )
 
 from .permissions import connection_in_branch
+from .services.connection_cleanup import cleanup_unused_connection
 
 from .services.credential_service import (
     encrypt_password,
@@ -172,6 +173,7 @@ class BiometricDeviceSerializer(
             "is_verified",
             "verified_at",
             "configuration_version",
+            "configuration_started_at",
         ]
 
         read_only_fields = [
@@ -183,6 +185,7 @@ class BiometricDeviceSerializer(
             "is_verified",
             "verified_at",
             "configuration_version",
+            "configuration_started_at",
         ]
 
         validators = []
@@ -293,10 +296,14 @@ class BiometricDeviceSerializer(
 
         value = value.strip()
 
+        if not value:
+
+            raise serializers.ValidationError(
+                "Serial number is required."
+            )
+
         queryset = BiometricDevice.objects.filter(
-            tenant_id=self.context[
-                "request"
-            ].user.tenant_id,
+            tenant_id=self.context["request"].user.tenant_id,
             serial_number__iexact=value,
         )
 
@@ -306,12 +313,11 @@ class BiometricDeviceSerializer(
                 pk=self.instance.pk
             )
 
-        if not value or queryset.exists():
+        if queryset.exists():
 
             raise serializers.ValidationError(
-                "Serial number is missing or already "
-                "registered. Restore an archived "
-                "device if applicable."
+                "A device with this serial number "
+                "is already registered."
             )
 
         return value
@@ -711,14 +717,14 @@ class BiometricDeviceSerializer(
                 pk=device.pk
             )
 
-        if duplicate.exists():
+            if duplicate.exists():
 
-            raise serializers.ValidationError({
-                "connection": (
-                    "Device endpoint already registered "
-                    "(including archived devices)."
-                )
-            })
+                raise serializers.ValidationError({
+                    "connection": (
+                        "A device with this connection endpoint "
+                        "is already registered."
+                    )
+                })
 
         # =========================================
         # SHARED SOAP SERVER PROTECTION
@@ -796,6 +802,16 @@ class BiometricDeviceSerializer(
                 )
             )
         )
+
+        # Endpoint/credential changes on a serial-verified physical device
+        # are not a new history ownership period. SOAP identity is less
+        # certain, so changes to its source keep the boundary conservative.
+        ownership_changed = bool(device and (
+            serial.casefold() != device.serial_number.casefold()
+            or branch.pk != device.branch_id
+            or kind != device.connection_type
+            or (kind == "SOAP" and (changed or identity))
+        ))
 
         # A changed identity receives an independent
         # employee mapping namespace.
@@ -884,6 +900,7 @@ class BiometricDeviceSerializer(
             "isapi_username": isapi_username,
             "isapi_scheme": isapi_scheme,
             "identity": identity,
+            "ownership_changed": ownership_changed,
         }
 
         return attrs
@@ -1028,14 +1045,13 @@ class BiometricDeviceSerializer(
         )
 
         validated_data["connection"] = (
-            self.resolve_connection(
-                validated_data
-            )
+            self.resolve_connection(validated_data)
         )
 
-        return super().create(
-            validated_data
-        )
+        # Older punches require explicit history authorization during sync.
+        validated_data["configuration_started_at"] = timezone.now()
+
+        return super().create(validated_data)
 
     # =============================================
     # UPDATE DEVICE
@@ -1056,10 +1072,10 @@ class BiometricDeviceSerializer(
 
         identity = config["identity"]
 
-        connection = self.resolve_connection(
-            validated_data,
-            instance.connection,
-        )
+        user = self.context["request"].user
+        old_connection = instance.connection
+        can_cleanup_old = bool(old_connection and connection_in_branch(old_connection, user))
+        connection = self.resolve_connection(validated_data, old_connection)
 
         validated_data["connection"] = connection
 
@@ -1104,14 +1120,13 @@ class BiometricDeviceSerializer(
                 instance.configuration_version + 1
             )
 
-            validated_data[
-                "configuration_started_at"
-            ] = timezone.now()
+        if config["ownership_changed"]:
+            validated_data["configuration_started_at"] = timezone.now()
 
-        return super().update(
-            instance,
-            validated_data,
-        )
+        updated = super().update(instance, validated_data)
+        if can_cleanup_old and old_connection.pk != connection.pk:
+            cleanup_unused_connection(old_connection.pk, user, authorized=True)
+        return updated
 
 
 # =================================================
