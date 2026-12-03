@@ -32,14 +32,14 @@ SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 # DEBUG = True
 
 # local
-# DEBUG = False
-DEBUG = os.getenv("DEBUG", "false").lower() == "true"
+DEBUG = False
+# DEBUG = os.getenv("DEBUG", "false").lower() == "true"
 
 ALLOWED_HOSTS = [
     "localhost",
     "127.0.0.1",
     "43.204.238.244",
-    # "tronfit-be.onrender.com",
+    "tronfit-be.onrender.com",
 ]
 
 RENDER_EXTERNAL_HOSTNAME = os.getenv("RENDER_EXTERNAL_HOSTNAME")
@@ -196,16 +196,16 @@ WSGI_APPLICATION = 'alreem.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('DB_NAME'),
-        'HOST': os.getenv('DB_HOST'),
-        'PORT': os.getenv('DB_PORT'),
-        'USER': os.getenv('DB_USER'),
-        'PASSWORD': os.getenv('DB_PASSWORD'),
-    }
-}
+# DATABASES = {
+#     'default': {
+#         'ENGINE': 'django.db.backends.postgresql',
+#         'NAME': os.getenv('DB_NAME'),
+#         'HOST': os.getenv('DB_HOST'),
+#         'PORT': os.getenv('DB_PORT'),
+#         'USER': os.getenv('DB_USER'),
+#         'PASSWORD': os.getenv('DB_PASSWORD'),
+#     }
+# }
 
 
 
@@ -213,16 +213,16 @@ EXERCISE_API_KEY = os.getenv("EXERCISE_API_KEY")
 
 # Database Configuration
 
-# import os
-# import dj_database_url
+import os
+import dj_database_url
 
-# DATABASES = {
-#     "default": dj_database_url.config(
-#         default=os.environ["DATABASE_URL"],
-#         conn_max_age=60,
-#         ssl_require=True,
-#     )
-# }
+DATABASES = {
+    "default": dj_database_url.config(
+        default=os.environ["DATABASE_URL"],
+        conn_max_age=60,
+        ssl_require=True,
+    )
+}
 
 # GENERATE_EXERCISE_IMAGES = FALse
 HF_TOKEN = os.getenv("HF_TOKEN")
